@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /app/data
+      CHROME_PATH: /usr/bin/chromium
+      PORT: "3100"
+    volumes:
+      - ./data:/app/data        # chats, images and the linked WhatsApp session
+    shm_size: 1gb               # Chromium needs shared memory
+    ports:
+      # Private by default: reachable only from the VPS itself (use the SSH tunnel in the README).
+      - "127.0.0.1:3100:3100"
+
+  # Optional: public HTTPS on your own domain.  docker compose --profile https up -d
+  https:
+    profiles: ["https"]
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to app:3100
+    ports: ["80:80", "443:443"]
+    volumes: ["./data/caddy:/data"]
+    depends_on: [app]

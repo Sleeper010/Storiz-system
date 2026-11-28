@@ -1,0 +1,18 @@
+{
+  "name": "whatsapp-support-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "WhatsApp customer-support desk: OpenWA relay + Claude agent + WhatsApp-style inbox",
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "dev": "RELAY=off node --disable-warning=ExperimentalWarning --watch src/server.js"
+  },
+  "engines": { "node": ">=22.21.1" },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@open-wa/wa-automate": "^5.15.0",
+    "express": "^5.3.0",
+    "qrcode": "^1.5.4"
+  }
+}

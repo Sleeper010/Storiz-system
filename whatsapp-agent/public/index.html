@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#00a884">
+<title>Support Inbox</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Sign in -->
+<form id="login" class="login" hidden>
+  <img src="icon.svg" alt="" width="64" height="64">
+  <h1>Support Inbox</h1>
+  <p>Sign in to manage your WhatsApp support desk.</p>
+  <input id="login-pass" type="password" placeholder="Password" autocomplete="current-password" required>
+  <button class="btn primary" type="submit">Sign in</button>
+  <p id="login-err" class="err"></p>
+</form>
+
+<div id="app" class="app" hidden>
+  <!-- Left rail -->
+  <nav class="rail">
+    <button data-view="chats" class="active" title="Chats"><svg viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9l-5 4V5a1 1 0 0 1 1-1z"/></svg><span id="rail-badge" class="badge" hidden></span></button>
+    <button data-view="instructions" title="Agent instructions"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7"/></svg></button>
+    <button data-view="connection" title="WhatsApp connection"><svg viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v6h-4v-2"/></svg><span id="rail-dot" class="dot"></span></button>
+    <span class="grow"></span>
+    <button id="signout" title="Sign out"><svg viewBox="0 0 24 24"><path d="M10 4H5v16h5M14 8l4 4-4 4M18 12H9"/></svg></button>
+  </nav>
+
+  <!-- Chats view -->
+  <section id="view-chats" class="view chats">
+    <aside class="list">
+      <header class="bar">
+        <h2>Chats</h2>
+        <label class="master" title="Master switch: the agent answers every chat unless you turn it off for that chat">
+          <span id="master-label">Agent off</span>
+          <input id="master" type="checkbox" class="switch">
+        </label>
+      </header>
+      <div class="search"><input id="search" type="search" placeholder="Search name or number"></div>
+      <div class="filters">
+        <button data-filter="all" class="chip active">All</button>
+        <button data-filter="human" class="chip">Needs you</button>
+        <button data-filter="unread" class="chip">Unread</button>
+      </div>
+      <div id="banner" class="banner" hidden></div>
+      <ul id="chat-list" class="chat-list"></ul>
+    </aside>
+
+    <main class="conv" id="conv">
+      <div id="conv-empty" class="empty">
+        <img src="icon.svg" alt="" width="84" height="84">
+        <h2>Support Inbox</h2>
+        <p>Pick a chat to read it. Use the <b>Test chat</b> to try your agent before going live.</p>
+      </div>
+      <div id="conv-open" class="conv-open" hidden>
+        <header class="bar">
+          <button id="back" class="icon back" title="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+          <div class="avatar" id="conv-avatar"></div>
+          <button class="who" id="open-info">
+            <strong id="conv-name"></strong>
+            <small id="conv-sub"></small>
+          </button>
+          <label class="master" title="Agent for this chat">
+            <span>Agent</span>
+            <input id="chat-ai" type="checkbox" class="switch">
+          </label>
+        </header>
+        <div id="handoff" class="handoff" hidden>
+          <span id="handoff-text"></span>
+          <button id="handoff-done" class="btn small">Give back to agent</button>
+        </div>
+        <div id="messages" class="messages"></div>
+        <div id="typing" class="typing" hidden>Agent is writing…</div>
+        <form id="composer" class="composer">
+          <label class="icon" title="Attach image"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><input id="file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden></label>
+          <div class="field">
+            <div id="attach" class="attach" hidden><img id="attach-img" alt=""><button type="button" id="attach-x">Remove</button></div>
+            <textarea id="text" rows="1" placeholder="Type a message"></textarea>
+          </div>
+          <button class="send" title="Send"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-3-7z"/></svg></button>
+        </form>
+      </div>
+    </main>
+
+    <aside id="info" class="info" hidden>
+      <header class="bar"><button id="close-info" class="icon" title="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button><h2>Customer info</h2></header>
+      <div class="info-body">
+        <div class="avatar big" id="info-avatar"></div>
+        <input id="info-name" class="name-input" aria-label="Name">
+        <p id="info-phone" class="muted"></p>
+        <h3>What the agent knows</h3>
+        <p class="muted small">The agent saves details here as it learns them and re-reads them on every reply. You can edit them.</p>
+        <div id="profile" class="profile"></div>
+        <button id="profile-add" class="btn small">Add a detail</button>
+        <button id="profile-save" class="btn primary small">Save</button>
+        <hr>
+        <button id="reply-now" class="btn small">Ask agent to reply now</button>
+        <button id="chat-delete" class="btn small danger">Delete this chat here</button>
+      </div>
+    </aside>
+  </section>
+
+  <!-- Instructions view -->
+  <section id="view-instructions" class="view page" hidden>
+    <header class="bar"><h2>Agent instructions</h2><span id="save-state" class="muted"></span><button id="save" class="btn primary">Save</button></header>
+    <div class="page-body">
+      <div class="card">
+        <h3>Instructions</h3>
+        <p class="muted">Everything the agent should know and follow, in one place: products, prices, renewal and payment links, troubleshooting steps, upsell rules, when to hand over. Write it like you would brief a new employee.</p>
+        <textarea id="s-instructions" class="instructions" spellcheck="false"></textarea>
+      </div>
+      <div class="card grid">
+        <h3>Identity</h3>
+        <label>Business name<input id="s-businessName"></label>
+        <label>Agent name<input id="s-agentName"></label>
+        <label>Fallback language<input id="s-defaultLanguage" placeholder="English"><small>The agent always answers in the customer's language. This is used only when it can't tell.</small></label>
+      </div>
+      <div class="card">
+        <h3>Skills</h3>
+        <label class="row"><input type="checkbox" class="switch" id="k-vision"><span><b>Read images</b><small>Understands screenshots, error photos and payment receipts.</small></span></label>
+        <label class="row"><input type="checkbox" class="switch" id="k-webSearch"><span><b>Look things up online</b><small>Searches the web for technical answers your instructions don't cover.</small></span></label>
+        <label class="row"><input type="checkbox" class="switch" id="k-collectInfo"><span><b>Remember customer details</b><small>Saves name, device, plan, expiry and issue to the customer's profile.</small></span></label>
+        <label class="row"><input type="checkbox" class="switch" id="k-renewals"><span><b>Renewals</b><small>Guides customers through renewing and paying, using your links.</small></span></label>
+        <label class="row"><input type="checkbox" class="switch" id="k-upsell"><span><b>Upsell</b><small>Suggests a better plan or add-on when it fits, without pushing.</small></span></label>
+      </div>
+      <div class="card grid">
+        <h3>Behaviour and cost</h3>
+        <label>Model<select id="s-model"></select></label>
+        <label>Thinking effort<select id="s-effort"><option value="low">Low — fastest, cheapest</option><option value="medium">Medium</option><option value="high">High — most careful</option></select></label>
+        <label>Wait before replying (seconds)<input id="s-replyDelaySec" type="number" min="0" max="120"><small>Lets the customer finish typing so several messages get one answer.</small></label>
+        <label>Messages of history to re-read<input id="s-historyMessages" type="number" min="6" max="200"></label>
+        <label class="row wide"><input type="checkbox" class="switch" id="s-handoffNotice"><span><b>Tell the customer when a human takes over</b></span></label>
+        <label class="row wide"><input type="checkbox" class="switch" id="s-replyToGroups"><span><b>Also handle group chats</b><small>Off is safer: the agent only works in one-to-one chats.</small></span></label>
+        <p id="usage" class="muted wide"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Connection view -->
+  <section id="view-connection" class="view page" hidden>
+    <header class="bar"><h2>WhatsApp connection</h2></header>
+    <div class="page-body">
+      <div class="card connect">
+        <div>
+          <h3 id="relay-title">Starting…</h3>
+          <p id="relay-detail" class="muted"></p>
+          <ol id="relay-steps" class="steps" hidden>
+            <li>Open WhatsApp on your phone.</li>
+            <li>Tap <b>Settings</b> (iPhone) or <b>⋮</b> (Android), then <b>Linked devices</b>.</li>
+            <li>Tap <b>Link a device</b> and point your phone at this code.</li>
+          </ol>
+          <div class="actions">
+            <button id="relay-restart" class="btn">Restart connection</button>
+            <button id="relay-logout" class="btn danger">Unlink this phone</button>
+          </div>
+        </div>
+        <div id="qr-box" class="qr" hidden><img id="qr" alt="QR code to link WhatsApp"></div>
+      </div>
+      <div class="card">
+        <h3>Checklist</h3>
+        <ul class="checks">
+          <li id="chk-key"></li>
+          <li id="chk-wa"></li>
+          <li id="chk-agent"></li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<div id="lightbox" class="lightbox" hidden><img alt=""></div>
+<script src="app.js" type="module"></script>
+</body>
+</html>
