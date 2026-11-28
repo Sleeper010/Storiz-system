@@ -43,6 +43,7 @@ export const DEFAULT_SETTINGS = {
     collectInfo: true,          // save customer details to the profile
     upsell: true,
     renewals: true,
+    panel: true,                // subscription panel tools (needs PANEL_API_URL / PANEL_API_KEY)
   },
   replyToGroups: false,
   handoffNotice: true,          // agent tells the customer a human is taking over

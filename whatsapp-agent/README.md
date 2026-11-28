@@ -64,6 +64,15 @@ It is then at `https://inbox.yourdomain.com` with automatic HTTPS. Use "Add to H
 - Voice notes, videos and documents are shown as placeholders; the agent asks the customer to type or send a screenshot.
 - Group chats are ignored unless you enable them.
 
+## Subscription panel (optional)
+
+Set `PANEL_API_URL` and `PANEL_API_KEY` in `.env` to connect the agent to your subscription backend (every call is `GET ${PANEL_API_URL}?action=...&api_key=${PANEL_API_KEY}`), then restart.
+
+- **Runs on its own (read-only):** `check_account`, `list_packages`, `check_reseller_credits`.
+- **Waits for you:** `create_account`, `renew_account`, `set_account_status`. The agent's request appears as a card in the chat with **Approve** / **Reject**, the chat is marked **Needs you**, and the agent stays quiet there until you decide. It then tells the customer the outcome.
+
+Switch the whole thing off under Instructions → Skills → **Subscription panel**.
+
 ## Cost
 
 The default model is Claude Haiku 5.5 (the cheapest). A typical reply costs a small fraction of a cent; the Instructions screen shows a running estimate. You can switch to Sonnet or Opus there for harder support work. Web searches are billed separately by Anthropic per search.

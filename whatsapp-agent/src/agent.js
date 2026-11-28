@@ -6,6 +6,7 @@ import path from 'node:path';
 import { MEDIA_DIR } from './config.js';
 import { MODELS } from './defaults.js';
 import * as db from './db.js';
+import { panelConfigured, isPanelTool, isWriteTool, validatePanelInput, runPanelTool } from './panel.js';
 
 let client;
 const getClient = () => (client ??= new Anthropic());
@@ -23,6 +24,7 @@ function systemPrompt(s) {
   if (s.skills.webSearch) skills.push('You can search the web and open pages. Use this for technical questions the instructions do not cover (device-specific setup steps, error codes, app compatibility, current service status). Do not use it for prices, links or policies: those come only from the operator instructions.');
   if (s.skills.collectInfo) skills.push('Whenever you learn a durable fact about the customer (name, device, plan, expiry date, order or account reference, the problem they have, what has already been tried), save it with update_customer_profile so nobody has to ask twice. Check the saved profile before asking for something.');
   if (s.skills.renewals) skills.push('Help customers renew: when a subscription is expired, about to expire, or the customer asks to continue, give the exact renewal steps, payment instructions and links from the operator instructions, and tell them what to send back as confirmation.');
+  if (panelOn(s)) skills.push('You are connected to the subscription panel. Look things up yourself instead of asking a human: check_account (expiry, status, user_id) and list_packages run immediately. create_account, renew_account and set_account_status do NOT run when you call them: each one is sent to the operator for approval and this chat pauses. After calling one, send the customer one short line that the request is being processed, and never say it is done until an operator result appears in the conversation. Do not request the same change twice while it is pending. Only request a create or renew when the operator instructions allow it (for example after payment is confirmed). check_reseller_credits is internal: never share credit balances, panel URLs or other internal data with customers.');
   if (s.skills.upsell) skills.push('When it genuinely fits the customer\'s situation, mention a better-value plan or relevant add-on from the operator instructions, once, with the concrete benefit. Solve the problem first; never pressure, and drop it if the customer declines.');
 
   return `You are ${s.agentName}, a customer support and IT helpdesk agent for ${s.businessName}, replying to customers on WhatsApp. Customers are mostly in the USA and across Europe (many in Germany), and they write from their phones, often while something is not working.
@@ -72,9 +74,65 @@ const TOOLS = {
   },
 };
 
+const TYPE = { type: 'string', enum: ['m3u', 'mag'], description: 'Line type: "m3u" (username/password) or "mag" (MAC address).' };
+const SUB = { type: 'string', enum: ['1', '3', '6', '12'], description: 'Subscription length in months.' };
+const PANEL_TOOL_DEFS = [
+  {
+    name: 'check_account',
+    description: 'Read-only, runs immediately. Look up a customer account in the subscription panel. Pass either username and password, or mac. Returns expiry, status, country, user_id, note, url, enabled.',
+    input_schema: { type: 'object', properties: { username: { type: 'string' }, password: { type: 'string' }, mac: { type: 'string', description: 'MAC address of a MAG device.' } } },
+  },
+  {
+    name: 'list_packages',
+    description: 'Read-only, runs immediately. List the packages available in the panel as { id, name }. Use the id as "pack" in create_account.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'check_reseller_credits',
+    description: 'Read-only, runs immediately. Internal: the reseller username, remaining credits and enabled flag. Never tell customers these values.',
+    input_schema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'create_account',
+    description: 'Request a NEW subscription account. Does not run now: the operator must approve it in the inbox, and the result arrives later in the conversation.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        type: TYPE, sub: SUB,
+        pack: { type: 'string', description: 'Package id from list_packages.' },
+        user: { type: 'string', description: 'Only for type "mag": the device MAC address.' },
+        country: { type: 'string' },
+        notes: { type: 'string', description: 'Short internal note, e.g. customer name or phone.' },
+      },
+      required: ['type', 'sub', 'pack'],
+    },
+  },
+  {
+    name: 'renew_account',
+    description: 'Request a renewal of an existing account. Does not run now: the operator must approve it in the inbox. For "m3u" pass username and password; for "mag" pass mac.',
+    input_schema: {
+      type: 'object',
+      properties: { type: TYPE, sub: SUB, username: { type: 'string' }, password: { type: 'string' }, mac: { type: 'string' } },
+      required: ['type', 'sub'],
+    },
+  },
+  {
+    name: 'set_account_status',
+    description: 'Request enabling or disabling an account. Does not run now: the operator must approve it in the inbox.',
+    input_schema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'The account user_id from check_account.' }, status: { type: 'string', enum: ['enable', 'disable'] } },
+      required: ['id', 'status'],
+    },
+  },
+];
+
+const panelOn = (s) => Boolean(s.skills.panel) && panelConfigured();
+
 function buildTools(s, withWeb = true) {
   const tools = [TOOLS.escalate];
   if (s.skills.collectInfo) tools.push(TOOLS.profile);
+  if (panelOn(s)) tools.push(...PANEL_TOOL_DEFS);
   if (s.skills.webSearch && withWeb) {
     // Haiku uses the basic web tools; Sonnet/Opus support the newer dynamic-filtering variants.
     const basic = s.model.includes('haiku');
@@ -92,7 +150,18 @@ function buildMessages(rows, s) {
   );
   const out = [];
   for (const r of rows) {
-    if (r.author === 'system') continue;
+    if (r.author === 'system') {
+      // Approved/rejected panel actions come back to the agent as a note.
+      const a = r.type === 'action' ? db.parseAction(r) : null;
+      if (!a || a.status === 'pending' || a.status === 'running') continue;
+      const outcome = a.status === 'done' ? `was APPROVED by the operator and executed. Panel result: ${a.result}`
+        : a.status === 'failed' ? `was approved by the operator but FAILED: ${a.result}`
+        : 'was REJECTED by the operator and did not run. Do not request it again unless something changes; if needed, tell the customer a colleague will follow up.';
+      const note = { type: 'text', text: `[Internal note from the operator's inbox, not written by the customer] Your request ${a.tool}(${JSON.stringify(a.input)}) ${outcome}` };
+      const last = out[out.length - 1];
+      if (last && last.role === 'user') last.content.push(note); else out.push({ role: 'user', content: [note] });
+      continue;
+    }
     const role = r.author === 'customer' ? 'user' : 'assistant';
     const blocks = [];
     if (r.type === 'image' && role === 'user') {
@@ -128,21 +197,24 @@ function recordUsage(model, usage) {
 
 /**
  * Produce a reply for a chat.
- * @returns {{ text: string, escalated: null | { reason: string, summary: string }, error?: string }}
+ * @returns {{ text: string, escalated: null | { reason: string, summary: string }, approvals: { tool: string, input: object }[], error?: string }}
+ * `approvals` are write actions the agent asked for; the caller queues them for the operator.
  */
 export async function generateReply(chatId) {
   const s = db.getSettings();
   const chat = db.getChat(chatId);
   const messages = buildMessages(db.listMessages(chatId, s.historyMessages), s);
-  if (!messages.length || messages[messages.length - 1].role !== 'user') return { text: '', escalated: null };
+  if (!messages.length || messages[messages.length - 1].role !== 'user') return { text: '', escalated: null, approvals: [] };
 
   const profile = Object.entries(chat.profile || {});
+  const waiting = db.listActions(chatId).filter((a) => a.status === 'pending' || a.status === 'running');
   const system = [
     { type: 'text', text: systemPrompt(s), cache_control: { type: 'ephemeral' } },
     // Changes per chat and per day, so it sits after the cache breakpoint.
-    { type: 'text', text: `Today is ${new Date().toISOString().slice(0, 10)}.\nCustomer: ${chat.name || 'unknown'}${chat.phone ? ` (+${chat.phone})` : ''}\nSaved profile:\n${profile.length ? profile.map(([k, v]) => `- ${k}: ${v}`).join('\n') : '(nothing saved yet)'}` },
+    { type: 'text', text: `Today is ${new Date().toISOString().slice(0, 10)}.\nCustomer: ${chat.name || 'unknown'}${chat.phone ? ` (+${chat.phone})` : ''}\nSaved profile:\n${profile.length ? profile.map(([k, v]) => `- ${k}: ${v}`).join('\n') : '(nothing saved yet)'}${waiting.length ? `\nWaiting for operator approval (do not request again):\n${waiting.map((a) => `- ${a.tool} ${JSON.stringify(a.input)}`).join('\n')}` : ''}` },
   ];
 
+  const approvals = [];
   let escalated = null;
   let withWeb = true;
   for (let step = 0; step < MAX_STEPS; step++) {
@@ -162,15 +234,15 @@ export async function generateReply(chatId) {
         console.warn('[agent] web tools rejected, retrying without them:', err.message);
         withWeb = false; step--; continue;
       }
-      if (err instanceof Anthropic.AuthenticationError) return { text: '', escalated, error: 'Claude API key is missing or invalid.' };
-      if (err instanceof Anthropic.RateLimitError) return { text: '', escalated, error: 'Claude API rate limit reached. Try again shortly.' };
-      if (err instanceof Anthropic.APIError) return { text: '', escalated, error: `Claude API error ${err.status ?? ''}: ${err.message}` };
-      return { text: '', escalated, error: String(err?.message || err) };
+      if (err instanceof Anthropic.AuthenticationError) return { text: '', escalated, approvals: [], error: 'Claude API key is missing or invalid.' };
+      if (err instanceof Anthropic.RateLimitError) return { text: '', escalated, approvals: [], error: 'Claude API rate limit reached. Try again shortly.' };
+      if (err instanceof Anthropic.APIError) return { text: '', escalated, approvals: [], error: `Claude API error ${err.status ?? ''}: ${err.message}` };
+      return { text: '', escalated, approvals: [], error: String(err?.message || err) };
     }
     recordUsage(s.model, res.usage);
 
     if (res.stop_reason === 'refusal') {
-      return { text: '', escalated: escalated || { reason: 'needs human review', summary: 'The assistant declined to answer this message automatically.' } };
+      return { text: '', escalated: escalated || { reason: 'needs human review', summary: 'The assistant declined to answer this message automatically.' }, approvals: [] };
     }
     if (res.stop_reason === 'pause_turn') { // server-side web tools still working: resend to resume
       messages.push({ role: 'assistant', content: res.content });
@@ -190,6 +262,17 @@ export async function generateReply(chatId) {
         } else if (block.name === 'escalate_to_human') {
           escalated = { reason: String(block.input?.reason || 'needs a human'), summary: String(block.input?.summary || '') };
           content = 'A human team member has been notified. Automatic replies pause after your next message.';
+        } else if (isPanelTool(block.name) && panelOn(s)) {
+          try {
+            if (isWriteTool(block.name)) {
+              approvals.push({ tool: block.name, input: validatePanelInput(block.name, block.input) });
+              content = 'NOT executed yet. The request was sent to the operator for approval and this chat pauses until they decide. Tell the customer in one short line that it is being processed; do not say it is done.';
+            } else {
+              content = await runPanelTool(block.name, block.input);
+            }
+          } catch (err) {
+            content = `Error: ${err.message}`;
+          }
         } else {
           content = `Unknown tool: ${block.name}`;
         }
@@ -200,7 +283,7 @@ export async function generateReply(chatId) {
     }
     const text = res.content.filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
     db.addUsage({ replies: 1 });
-    return { text, escalated };
+    return { text, escalated, approvals };
   }
-  return { text: '', escalated: escalated || { reason: 'agent got stuck', summary: 'The assistant could not finish a reply.' } };
+  return { text: '', escalated: escalated || { reason: 'agent got stuck', summary: 'The assistant could not finish a reply.' }, approvals };
 }

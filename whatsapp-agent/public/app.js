@@ -47,6 +47,10 @@ async function boot() {
     state.messages.push(m); renderMessages(true);
     if (m.author === 'customer') api(`/api/chats/${encodeURIComponent(m.chat_id)}`, { method: 'PATCH', body: { unread: 0 } }).catch(() => {});
   });
+  on('message-updated', (m) => {
+    const i = state.messages.findIndex((x) => x.id === m.id);
+    if (i >= 0) { state.messages[i] = m; renderMessages(false); }
+  });
   on('typing', ({ chatId, on: isOn }) => { isOn ? state.typing.add(chatId) : state.typing.delete(chatId); $('typing').hidden = !state.typing.has(state.current); });
 }
 
@@ -167,6 +171,7 @@ function renderMessages(stick) {
   for (const m of state.messages) {
     const d = new Date(m.ts), day = d.toDateString();
     if (day !== lastDay) { box.append(el('div', 'day', day === new Date().toDateString() ? 'Today' : d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }))); lastDay = day; lastSide = ''; }
+    if (m.type === 'action') { box.append(actionCard(m)); lastSide = ''; continue; }
     if (m.author === 'system') { box.append(el('div', 'sys', m.body)); lastSide = ''; continue; }
     const side = m.author === 'customer' ? 'in' : 'out';
     const b = el('div', `msg ${side} ${m.author} ${side !== lastSide ? 'first' : ''}`);
@@ -185,6 +190,30 @@ function renderMessages(stick) {
     b.append(foot); box.append(b); lastSide = side;
   }
   if (stick) box.scrollTop = box.scrollHeight;
+}
+// A panel change the agent asked for: waits for Approve / Reject.
+const ACTIONS = { create_account: 'Create account', renew_account: 'Renew account', set_account_status: 'Enable / disable account' };
+const STATUS = { pending: 'Waiting for your approval', running: 'Running…', done: 'Approved and done', failed: 'Approved, but it failed', rejected: 'Rejected' };
+function actionCard(m) {
+  let a; try { a = JSON.parse(m.body); } catch { return el('div', 'sys', 'Unreadable action'); }
+  const card = el('div', `action ${a.status}`);
+  const head = el('div', 'action-head');
+  head.append(el('strong', '', ACTIONS[a.tool] || a.tool), el('span', 'action-status', STATUS[a.status] || a.status));
+  const dl = el('dl');
+  for (const [k, v] of Object.entries(a.input || {})) dl.append(el('dt', '', k), el('dd', '', String(v)));
+  card.append(head, el('p', 'muted small', 'The agent wants to make this change in the subscription panel.'), dl);
+  if (a.result) card.append(el('pre', 'action-result', a.result));
+  if (a.status === 'pending') {
+    const row = el('div', 'action-buttons'), yes = el('button', 'btn primary small', 'Approve'), no = el('button', 'btn small danger', 'Reject');
+    const decide = (what) => async () => {
+      yes.disabled = no.disabled = true;
+      try { await api(`/api/actions/${encodeURIComponent(m.id)}/${what}`, { method: 'POST' }); }
+      catch (err) { toast(err.message); yes.disabled = no.disabled = false; }
+    };
+    yes.onclick = decide('approve'); no.onclick = decide('reject');
+    row.append(yes, no); card.append(row);
+  }
+  return card;
 }
 $('lightbox').onclick = () => { $('lightbox').hidden = true; };
 
@@ -250,7 +279,7 @@ $('chat-delete').onclick = async () => {
 const TEXT_FIELDS = ['instructions', 'businessName', 'agentName', 'defaultLanguage', 'model', 'effort'];
 const NUM_FIELDS = ['replyDelaySec', 'historyMessages'];
 const BOOL_FIELDS = ['handoffNotice', 'replyToGroups'];
-const SKILLS = ['vision', 'webSearch', 'collectInfo', 'renewals', 'upsell'];
+const SKILLS = ['vision', 'webSearch', 'collectInfo', 'renewals', 'upsell', 'panel'];
 function fillSettings() {
   const s = state.settings;
   const sel = $('s-model'); sel.replaceChildren();
@@ -289,6 +318,7 @@ function renderRelay() {
   $('rail-dot').className = `dot ${r.status === 'connected' ? 'ok' : r.status === 'qr' || r.status === 'starting' ? 'wait' : r.status === 'off' ? '' : 'bad'}`;
   const chk = (id, ok, yes, no) => { $(id).className = ok ? 'ok' : ''; $(id).textContent = ok ? yes : no; };
   chk('chk-key', state.apiKey, 'Claude API key is set', 'Claude API key is missing (set ANTHROPIC_API_KEY on the server and restart)');
+  chk('chk-panel', state.panel, 'Subscription panel is connected', 'Subscription panel is not set up (optional: set PANEL_API_URL and PANEL_API_KEY on the server and restart)');
   chk('chk-wa', r.status === 'connected', 'WhatsApp is linked', 'WhatsApp is not linked yet');
   chk('chk-agent', !!state.settings?.agentEnabled, 'Agent is switched on for all chats', 'Agent is switched off (turn it on at the top of Chats when you are ready)');
 }

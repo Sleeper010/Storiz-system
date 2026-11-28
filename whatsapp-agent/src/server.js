@@ -7,6 +7,7 @@ import { PORT, ADMIN_PASSWORD, SECRET, MEDIA_DIR, RELAY_ENABLED } from './config
 import { MODELS } from './defaults.js';
 import * as db from './db.js';
 import { generateReply, hasApiKey } from './agent.js';
+import { panelConfigured, runPanelTool, PANEL_TOOLS } from './panel.js';
 import { createOpenWaRelay, createOfflineRelay } from './relay/openwa.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,6 +50,8 @@ async function onRelayMessage(m) {
   else scheduleReply(m.chatId);
 }
 
+const APPROVAL_REASON = 'Approval needed';
+
 // ---- agent scheduling ------------------------------------------------------
 // One reply at a time per chat. New customer messages restart a short timer so
 // several quick messages are answered together.
@@ -85,7 +88,7 @@ async function runReply(chatId, p) {
   try {
     const chat = db.getChat(chatId);
     if (!chat || !agentActive(chat, db.getSettings())) return;
-    const { text, escalated, error } = await generateReply(chatId);
+    const { text, escalated, approvals = [], error } = await generateReply(chatId);
     if (p.cancelled) return; // a human stepped in while the agent was thinking
     if (error) {
       console.error(`[agent] ${chatId}: ${error}`);
@@ -96,6 +99,11 @@ async function runReply(chatId, p) {
       if (text) {
         if (!chat.is_sim) await relay.sendText(chatId, text);
         pushMessage(db.addMessage({ chatId, author: 'agent', body: text }));
+      }
+      // Write actions wait for the operator: queue them and pause the agent in this chat.
+      for (const a of approvals) pushMessage(db.addAction(chatId, a.tool, a.input));
+      if (approvals.length && !escalated) {
+        db.updateChat(chatId, { needs_human: 1, human_reason: `${APPROVAL_REASON}: ${approvals.map((a) => PANEL_TOOLS[a.tool].label).join(', ')}` });
       }
       if (escalated) {
         db.updateChat(chatId, { needs_human: 1, human_reason: escalated.reason });
@@ -148,7 +156,7 @@ app.use('/media', express.static(MEDIA_DIR, { maxAge: '30d' }));
 
 const fullState = () => ({
   settings: db.getSettings(), models: MODELS, usage: db.getUsage(),
-  relay: relay.state(), apiKey: hasApiKey(), simChat: SIM_CHAT,
+  relay: relay.state(), apiKey: hasApiKey(), panel: panelConfigured(), simChat: SIM_CHAT,
 });
 app.get('/api/state', (_req, res) => res.json(fullState()));
 
@@ -237,6 +245,44 @@ app.post('/api/chats/:id/reply-now', (req, res) => {
   res.json({ ok: true });
 });
 
+// ---- approvals for panel write actions ---------------------------------------
+// Once nothing is waiting, un-pause the chat (if it was paused only for approval)
+// and let the agent tell the customer the outcome.
+function afterDecision(chatId) {
+  const chat = db.getChat(chatId);
+  const open = db.listActions(chatId).some((a) => a.status === 'pending' || a.status === 'running');
+  if (chat && !open) {
+    if (chat.needs_human && String(chat.human_reason || '').startsWith(APPROVAL_REASON)) db.updateChat(chatId, { needs_human: 0, human_reason: null });
+    scheduleReply(chatId);
+  }
+  pushChat(chatId);
+}
+
+app.post('/api/actions/:id/approve', async (req, res) => {
+  // pending → running first, so a double click can never run the action twice.
+  const row = db.setActionStatus(req.params.id, 'pending', 'running');
+  if (!row) return res.status(409).json({ error: 'This action is no longer waiting for approval.' });
+  broadcast('message-updated', row);
+  const a = db.parseAction(row);
+  let done;
+  try {
+    done = db.setActionStatus(a.id, 'running', 'done', await runPanelTool(a.tool, a.input));
+  } catch (err) {
+    done = db.setActionStatus(a.id, 'running', 'failed', err.message);
+  }
+  broadcast('message-updated', done);
+  afterDecision(a.chatId);
+  res.json(done);
+});
+
+app.post('/api/actions/:id/reject', (req, res) => {
+  const row = db.setActionStatus(req.params.id, 'pending', 'rejected');
+  if (!row) return res.status(409).json({ error: 'This action is no longer waiting for approval.' });
+  broadcast('message-updated', row);
+  afterDecision(row.chat_id);
+  res.json(row);
+});
+
 app.post('/api/relay/restart', (_req, res) => { relay.restart(); res.json({ ok: true }); });
 app.post('/api/relay/logout', async (_req, res) => {
   try { await relay.logout(); res.json({ ok: true }); } catch (err) { res.status(409).json({ error: err.message }); }
@@ -248,6 +294,7 @@ function ensureSimChat() {
   if (!db.getChat(SIM_CHAT)) db.upsertChat(SIM_CHAT, { name: 'Test chat', isSim: true });
 }
 
+db.failInterruptedActions();
 ensureSimChat();
 app.listen(PORT, () => {
   console.log(`[app] inbox running on http://localhost:${PORT}`);

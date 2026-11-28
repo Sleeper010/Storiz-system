@@ -103,3 +103,30 @@ export function addMessage({ id, chatId, author, type = 'text', body = '', media
 
 export const listMessages = (chatId, limit = 300) =>
   db.prepare('SELECT * FROM (SELECT * FROM messages WHERE chat_id = ? ORDER BY ts DESC, seq DESC LIMIT ?) ORDER BY ts ASC, seq ASC').all(chatId, limit);
+
+// ---- panel actions awaiting / after operator approval ----------------------
+// Stored as a system message of type 'action'; the body is JSON:
+//   { tool, input, status: pending | running | done | failed | rejected, result }
+export const parseAction = (row) => { try { return { id: row.id, chatId: row.chat_id, ts: row.ts, ...JSON.parse(row.body) }; } catch { return null; } };
+export const getMessage = (id) => db.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+export const addAction = (chatId, tool, input) =>
+  addMessage({ chatId, author: 'system', type: 'action', body: JSON.stringify({ tool, input, status: 'pending', result: null }) });
+export const listActions = (chatId) =>
+  db.prepare("SELECT * FROM messages WHERE chat_id = ? AND type = 'action' ORDER BY ts ASC, seq ASC").all(chatId).map(parseAction).filter(Boolean);
+
+/** Move an action from one status to another. Returns the updated message row, or null if it was not in `from` (e.g. double click). */
+export function setActionStatus(id, from, to, result = null) {
+  const row = getMessage(id);
+  const a = row && row.type === 'action' ? parseAction(row) : null;
+  if (!a || a.status !== from) return null;
+  const body = JSON.stringify({ tool: a.tool, input: a.input, status: to, result });
+  const res = db.prepare('UPDATE messages SET body = ? WHERE id = ? AND body = ?').run(body, id, row.body);
+  return res.changes ? getMessage(id) : null;
+}
+
+/** After a restart: anything still 'running' was interrupted mid-call; its outcome is unknown, so never re-run it automatically. */
+export function failInterruptedActions() {
+  for (const row of db.prepare("SELECT * FROM messages WHERE type = 'action'").all()) {
+    if (parseAction(row)?.status === 'running') setActionStatus(row.id, 'running', 'failed', 'The server restarted while this was running. Check the panel before trying again.');
+  }
+}
